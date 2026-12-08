@@ -64,7 +64,7 @@ enum class PerformanceMode(val label: String) {
 class CameraController(private val context: Context) {
     private val prefs = context.getSharedPreferences("nvg_android_prefs", Context.MODE_PRIVATE)
     private val analysisExecutor = Executors.newSingleThreadExecutor()
-    private val systemCamManager = context.getSystemService(Context.SYSTEM_SERVICE) as SystemCameraManager
+    private val systemCamManager = context.getSystemService(Context.CAMERA_SERVICE) as SystemCameraManager
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var lifecycleOwner: LifecycleOwner? = null
