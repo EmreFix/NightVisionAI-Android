@@ -2,13 +2,16 @@ package com.emrefix.nightvisionai
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.YuvImage
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager as SystemCameraManager
 import android.os.Build
@@ -19,6 +22,7 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -31,6 +35,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.ObjectDetector
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
@@ -243,7 +248,6 @@ class CameraController(private val context: Context) {
         val cam = provider.bindToLifecycle(owner, selector, preview, analysis)
         boundCamera = cam
 
-        // Samsung Galaxy A54 için optik yakınlaştırma eşleştirmesi
         val zoomRatio = when (selectedLens) {
             AndroidLens.ULTRA_WIDE -> cam.cameraInfo.zoomState.value?.minZoomRatio ?: 0.5f
             AndroidLens.WIDE -> 1.0f
@@ -252,7 +256,7 @@ class CameraController(private val context: Context) {
         cam.cameraControl.setZoomRatio(zoomRatio)
 
         if (infinityFocusLocked) {
-            val factory = androidx.camera.core.SurfaceOrientedMeteringPointFactory(1f, 1f)
+            val factory = SurfaceOrientedMeteringPointFactory(1f, 1f)
             val action = FocusMeteringAction.Builder(factory.createPoint(0.5f, 0.5f))
                 .disableAutoCancel()
                 .build()
@@ -260,16 +264,39 @@ class CameraController(private val context: Context) {
         }
     }
 
+    private fun imageProxyToBitmap(image: ImageProxy): Bitmap? {
+        val yBuffer = image.planes[0].buffer
+        val uBuffer = image.planes[1].buffer
+        val vBuffer = image.planes[2].buffer
+
+        val ySize = yBuffer.remaining()
+        val uSize = uBuffer.remaining()
+        val vSize = vBuffer.remaining()
+
+        val nv21 = ByteArray(ySize + uSize + vSize)
+        yBuffer.get(nv21, 0, ySize)
+        vBuffer.get(nv21, ySize, vSize)
+        uBuffer.get(nv21, ySize + vSize, uSize)
+
+        val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
+        val out = ByteArrayOutputStream()
+        yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 85, out)
+        val bytes = out.toByteArray()
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }
+
     private fun processFrame(imageProxy: ImageProxy) {
-        val rawBitmap = imageProxy.toBitmap()
-        val rotated = rotateBitmap(rawBitmap, imageProxy.imageInfo.rotationDegrees.toFloat())
+        val rawBitmap = imageProxyToBitmap(imageProxy)
+        val rotation = imageProxy.imageInfo.rotationDegrees.toFloat()
         imageProxy.close()
+
+        if (rawBitmap == null) return
+        val rotated = rotateBitmap(rawBitmap, rotation)
 
         val avgLuma = computeAverageLuma(rotated)
         smoothedLuma = smoothedLuma * 0.80 + avgLuma * 0.20
         val nowMs = SystemClock.elapsedRealtime()
 
-        // Kararlı dinamik fener kontrolü (%1 - %30, 2 sn bekleme, 0.035 ölü bölge)
         if (autoTorchEnabled && performanceMode != PerformanceMode.TURBO) {
             val canToggle = (nowMs - lastTorchToggleMs) >= 2000L
             if (!torchEnabled) {
@@ -313,7 +340,6 @@ class CameraController(private val context: Context) {
         val targetBoost = (darkness * 1.4f).toFloat()
         val targetDenoise = (darkness * 0.35).toFloat()
 
-        // Otomatik gizlilik karartması (maksimum %88; fener açıksa %85 / %75 / %60 dengesi)
         val targetStealth = if (autoStealthDim) {
             if (torchEnabled) {
                 val t = torchLevel.toDouble()
